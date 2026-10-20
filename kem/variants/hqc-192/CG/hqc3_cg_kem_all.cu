@@ -1,0 +1,9 @@
+#include <stdint.h>
+#include <string.h>
+#include <cuda_runtime.h>
+#include "kem_dev/hqc3_kem_device.cuh"
+#include "hqc3_cg_mul_thread.cuh"
+#define HQC3_CG_KEM_BODIES_ONLY
+#include "hqc3_cg_keygen.cu"
+#include "hqc3_cg_encaps.cu"
+#include "hqc3_cg_decaps.cu"

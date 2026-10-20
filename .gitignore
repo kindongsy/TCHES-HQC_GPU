@@ -1,0 +1,11 @@
+# build artifacts
+build/
+build_res/
+build_e2e/
+*.o
+*.log
+bench_logs/
+# compiled binaries (no extension)
+kem/**/kat_gpu
+kem/**/bench_kem
+kem/**/e2e_bench

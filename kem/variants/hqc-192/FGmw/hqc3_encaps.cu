@@ -1,0 +1,124 @@
+
+#include <stdint.h>
+#include <string.h>
+#include <cuda_runtime.h>
+
+#ifndef HQC3_KEM_BODIES_ONLY
+#include "kem_dev/hqc3_kem_device.cuh"
+#include "hqc3_mul_block.cuh"
+#include "hqc3_rm_block.cuh"
+#include "keccak_warp.cuh"
+#endif
+
+#define EN_VEC_U64     576
+#define EN_PERBLK_U64  (HQC3_MUL_BLK_WS_U64 + 8 * EN_VEC_U64)
+
+extern __shared__ uint64_t en_smem[];
+
+__global__ void hqc3_kem_encaps_kernel(uint8_t *c_kem, uint8_t *K_out,
+                                       const uint8_t *ek_in, const uint8_t *m_in,
+                                       const uint8_t *salt_in, int n) {
+    const unsigned bid = blockIdx.x;
+    if (bid >= (unsigned)n) return;
+
+    uint64_t *ws  = en_smem;
+    uint64_t *h   = en_smem + HQC3_MUL_BLK_WS_U64;
+    uint64_t *s   = h   + EN_VEC_U64;
+    uint64_t *r1  = s   + EN_VEC_U64;
+    uint64_t *r2  = r1  + EN_VEC_U64;
+    uint64_t *e   = r2  + EN_VEC_U64;
+    uint64_t *u   = e   + EN_VEC_U64;
+    uint64_t *tmp = u   + EN_VEC_U64;
+    uint64_t *v   = tmp + EN_VEC_U64;
+
+    const uint8_t *ek   = ek_in   + (size_t)bid * PUBLIC_KEY_BYTES;
+    const uint8_t *m    = m_in    + (size_t)bid * PARAM_SECURITY_BYTES;
+    const uint8_t *salt = salt_in + (size_t)bid * SALT_BYTES;
+
+    for (int i = threadIdx.x; i < 8 * EN_VEC_U64; i += blockDim.x) h[i] = 0;
+    __syncthreads();
+
+    if (threadIdx.x < 32)
+        keccak_warp_hash((uint8_t *)ws, SEED_BYTES, ek, PUBLIC_KEY_BYTES, HQC_H_FCT_DOMAIN, SHA3_256_RATE, 0x06, threadIdx.x);
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        uint8_t hash_ek[SEED_BYTES];
+        memcpy(hash_ek, ws, SEED_BYTES);
+        uint8_t K_theta[SHARED_SECRET_BYTES + SEED_BYTES];
+        hqc3_hash_g(K_theta, hash_ek, m, salt);
+        memcpy(K_out + (size_t)bid * SHARED_SECRET_BYTES, K_theta, SHARED_SECRET_BYTES);
+        memcpy(s, ek + SEED_BYTES, VEC_N_SIZE_BYTES);
+        memcpy(ws, K_theta + SEED_BYTES, SEED_BYTES);
+    }
+    __syncthreads();
+    if (threadIdx.x < 32) {
+        shake256_expand_warp((uint8_t *)h, ek, SEED_BYTES, HQC_XOF_DOMAIN, VEC_N_SIZE_BYTES, threadIdx.x);
+        shake256_expand_warp((uint8_t *)(ws + 8), (const uint8_t *)ws, SEED_BYTES, HQC_XOF_DOMAIN,
+                             4 * (2 * PARAM_OMEGA_R + PARAM_OMEGA_E), threadIdx.x);
+    }
+    __syncthreads();
+    if (threadIdx.x < 32) {
+        if (threadIdx.x == 0) h[VEC_N_SIZE_64 - 1] &= BITMASK(PARAM_N, 64);
+        const uint32_t *rb = (const uint32_t *)(ws + 8);
+        uint32_t *sup = (uint32_t *)(ws + 512);
+        __syncwarp();
+        hqc3_vect_sample_fixed_weight2_buf_warp(r2, PARAM_OMEGA_R, rb, sup, threadIdx.x);
+        hqc3_vect_sample_fixed_weight2_buf_warp(e,  PARAM_OMEGA_E, rb + PARAM_OMEGA_R, sup, threadIdx.x);
+        hqc3_vect_sample_fixed_weight2_buf_warp(r1, PARAM_OMEGA_R, rb + PARAM_OMEGA_R + PARAM_OMEGA_E, sup, threadIdx.x);
+    }
+    __syncthreads();
+
+    hqc3_vect_mul_block(ws, u, r2, h);
+    __syncthreads();
+    if (threadIdx.x == 0)
+        hqc3_vect_add(u, r1, u, VEC_N_SIZE_64);
+    hqc3_code_encode_block(v, (const uint64_t *)m, ws);
+    __syncthreads();
+
+    hqc3_vect_mul_block(ws, tmp, r2, s);
+    __syncthreads();
+    if (threadIdx.x == 0) { hqc3_vect_add(tmp, e, tmp, VEC_N_SIZE_64); hqc3_vect_truncate(tmp); hqc3_vect_add(v, v, tmp, VEC_N1N2_SIZE_64); }
+    __syncthreads();
+    {
+        uint8_t *ct = c_kem + (size_t)bid * CIPHERTEXT_BYTES;
+        const uint8_t *ub = (const uint8_t *)u, *vb = (const uint8_t *)v;
+        for (int i = (int)threadIdx.x; i < VEC_N_SIZE_BYTES;   i += (int)blockDim.x) ct[i] = ub[i];
+        for (int i = (int)threadIdx.x; i < VEC_N1N2_SIZE_BYTES; i += (int)blockDim.x) ct[VEC_N_SIZE_BYTES + i] = vb[i];
+        if (threadIdx.x == 0) memcpy(ct + VEC_N_SIZE_BYTES + VEC_N1N2_SIZE_BYTES, salt, SALT_BYTES);
+        __syncthreads();
+    }
+}
+
+extern "C" void hqc3_encaps_batch(uint8_t *c_kem, uint8_t *K, const uint8_t *ek,
+                                  const uint8_t *m, const uint8_t *salt, int B) {
+    static int init = 0;
+    if (!init) {
+        cudaDeviceSetLimit(cudaLimitStackSize, 65536);
+        cudaFuncSetAttribute(hqc3_kem_encaps_kernel,
+                             cudaFuncAttributeMaxDynamicSharedMemorySize, 96 * 1024);
+        init = 1;
+    }
+    int grid = B, block = 128;
+    size_t smem = (size_t)EN_PERBLK_U64 * sizeof(uint64_t);
+
+    uint8_t *d_ek, *d_m, *d_salt, *d_ck, *d_K;
+    cudaMalloc(&d_ek,   (size_t)B * PUBLIC_KEY_BYTES);
+    cudaMalloc(&d_m,    (size_t)B * PARAM_SECURITY_BYTES);
+    cudaMalloc(&d_salt, (size_t)B * SALT_BYTES);
+    cudaMalloc(&d_ck,   (size_t)B * CIPHERTEXT_BYTES);
+    cudaMalloc(&d_K,    (size_t)B * SHARED_SECRET_BYTES);
+    cudaMemcpy(d_ek,   ek,   (size_t)B * PUBLIC_KEY_BYTES,    cudaMemcpyHostToDevice);
+    cudaMemcpy(d_m,    m,    (size_t)B * PARAM_SECURITY_BYTES, cudaMemcpyHostToDevice);
+    cudaMemcpy(d_salt, salt, (size_t)B * SALT_BYTES,          cudaMemcpyHostToDevice);
+
+    hqc3_kem_encaps_kernel<<<grid, block, smem>>>(d_ck, d_K, d_ek, d_m, d_salt, B);
+    cudaDeviceSynchronize();
+
+    cudaMemcpy(c_kem, d_ck, (size_t)B * CIPHERTEXT_BYTES,    cudaMemcpyDeviceToHost);
+    cudaMemcpy(K,     d_K,  (size_t)B * SHARED_SECRET_BYTES, cudaMemcpyDeviceToHost);
+    cudaFree(d_ek);
+    cudaFree(d_m);
+    cudaFree(d_salt);
+    cudaFree(d_ck);
+    cudaFree(d_K);
+}

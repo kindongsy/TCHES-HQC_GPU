@@ -1,0 +1,11 @@
+#include <stdint.h>
+#include <string.h>
+#include <cuda_runtime.h>
+#include "kem_dev/hqc1_kem_device.cuh"
+#include "hqc1_mul_block.cuh"
+#include "hqc1_rm_block.cuh"
+#include "keccak_warp.cuh"
+#define HQC1_KEM_BODIES_ONLY
+#include "hqc1_keygen.cu"
+#include "hqc1_encaps.cu"
+#include "hqc1_decaps.cu"
