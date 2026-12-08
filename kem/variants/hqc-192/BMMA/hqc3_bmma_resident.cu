@@ -94,7 +94,8 @@ extern "C" void hqc3_keygen_batch(uint8_t *pk, uint8_t *sk, const uint8_t *seeds
     hqc3_bmma_kg_p0<<<GRID(B),KEM_BLOCK>>>(d_y,d_h,d_x,d_kpseed,d_sigma,d_seeds,B);
     bmma_mul_dev<BMMA_KEM_S,BMMA_KEM_TB>(d_s, d_y, d_h, B, &sc);
     hqc3_bmma_kg_p1<<<GRID(B),KEM_BLOCK>>>(d_pk,d_sk,d_s,d_x,d_kpseed,d_sigma,d_seeds,B);
-    cudaDeviceSynchronize();
+    { cudaError_t e_ = cudaGetLastError(); if (e_ == cudaSuccess) e_ = cudaDeviceSynchronize();
+      if (e_ != cudaSuccess) { fprintf(stderr, "hqc3_keygen_batch: CUDA error: %s (see README, Requirements)\n", cudaGetErrorString(e_)); exit(1); } }
 
     cudaMemcpy(pk, d_pk, (size_t)B*PUBLIC_KEY_BYTES, cudaMemcpyDeviceToHost);
     cudaMemcpy(sk, d_sk, (size_t)B*SECRET_KEY_BYTES, cudaMemcpyDeviceToHost);
@@ -200,7 +201,8 @@ extern "C" void hqc3_encaps_batch(uint8_t *c_kem, uint8_t *K, const uint8_t *ek,
     bmma_mul_dev<BMMA_KEM_S,BMMA_KEM_TB>(d_u,   d_r2, d_h, B, &sc);
     bmma_mul_dev<BMMA_KEM_S,BMMA_KEM_TB>(d_tmp, d_r2, d_s, B, &sc);
     hqc3_bmma_en_p1<<<GRID(B),KEM_BLOCK>>>(d_ck,d_u,d_tmp,d_r1,d_e,d_v,d_salt,B);
-    cudaDeviceSynchronize();
+    { cudaError_t e_ = cudaGetLastError(); if (e_ == cudaSuccess) e_ = cudaDeviceSynchronize();
+      if (e_ != cudaSuccess) { fprintf(stderr, "hqc3_encaps_batch: CUDA error: %s (see README, Requirements)\n", cudaGetErrorString(e_)); exit(1); } }
 
     cudaMemcpy(c_kem,d_ck,(size_t)B*CIPHERTEXT_BYTES,cudaMemcpyDeviceToHost);
     cudaMemcpy(K,d_K,(size_t)B*SHARED_SECRET_BYTES,cudaMemcpyDeviceToHost);
@@ -367,7 +369,8 @@ extern "C" void hqc3_decaps_batch(uint8_t *K, const uint8_t *c_kem, const uint8_
     bmma_mul_dev<BMMA_KEM_S,BMMA_KEM_TB>(d_ure, d_r2, d_h, B, &sc);
     bmma_mul_dev<BMMA_KEM_S,BMMA_KEM_TB>(d_tre, d_r2, d_s, B, &sc);
     hqc3_bmma_dc_p2<<<GRID(B),KEM_BLOCK>>>(d_K,d_ure,d_tre,d_r1,d_e,d_mprime,d_u0,d_v0,d_salt,d_Ktheta,d_hashek,d_dk,B);
-    cudaDeviceSynchronize();
+    { cudaError_t e_ = cudaGetLastError(); if (e_ == cudaSuccess) e_ = cudaDeviceSynchronize();
+      if (e_ != cudaSuccess) { fprintf(stderr, "hqc3_decaps_batch: CUDA error: %s (see README, Requirements)\n", cudaGetErrorString(e_)); exit(1); } }
 
     cudaMemcpy(K,d_K,(size_t)B*SHARED_SECRET_BYTES,cudaMemcpyDeviceToHost);
     bmma_scratch_free(&sc);

@@ -16,7 +16,7 @@ static int dcmp(const void*a,const void*b){double x=*(const double*)a,y=*(const 
 
 static uint8_t *d_seeds,*d_pk,*d_sk,*d_m,*d_salt,*d_ck,*d_K;
 
-/* WSL2 caps the CUDA device stack at ~192KB; native Linux (e.g. */
+/* Per-op stack cap: 192KB under WSL2, 384KB otherwise; see README for native Linux. */
 static size_t host_stack_cap(){
     FILE*f=fopen("/proc/version","r");
     if(!f) return 393216;

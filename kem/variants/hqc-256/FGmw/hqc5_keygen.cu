@@ -104,7 +104,8 @@ extern "C" void hqc5_keygen_batch(uint8_t *pk, uint8_t *sk, const uint8_t *seeds
     cudaMemcpy(d_seeds, seeds, (size_t)B * SEED_BYTES, cudaMemcpyHostToDevice);
 
     hqc5_kem_keygen_kernel<<<grid, block, smem>>>(d_pk, d_sk, d_seeds, d_scratch, B);
-    cudaDeviceSynchronize();
+    { cudaError_t e_ = cudaGetLastError(); if (e_ == cudaSuccess) e_ = cudaDeviceSynchronize();
+      if (e_ != cudaSuccess) { fprintf(stderr, "hqc5_keygen_batch: CUDA error: %s (see README, Requirements)\n", cudaGetErrorString(e_)); exit(1); } }
 
     cudaMemcpy(pk, d_pk, (size_t)B * PUBLIC_KEY_BYTES, cudaMemcpyDeviceToHost);
     cudaMemcpy(sk, d_sk, (size_t)B * SECRET_KEY_BYTES, cudaMemcpyDeviceToHost);

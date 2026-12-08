@@ -35,6 +35,15 @@ Each bench first checks the GPU product against a CPU reference and prints both 
 ### CPU baselines — `cpu_baseline/`
 The HQC reference C and AVX2 implementations, with a per-function `rdtscp` profiler.
 The vendored source is the official HQC release v5.0.0 of 2025-08-22.
+Run the build scripts inside `cpu_baseline/`, with the security level 1, 3 or 5 as the argument:
+```
+cd cpu_baseline
+bash build_bench.sh 1        # bench_kem_hqc1, reference C
+bash build_bench_avx.sh 1    # bench_kem_avx_hqc1, AVX2
+bash build_prof.sh 1         # prof_cpu_hqc1, per-function profile of the reference C
+bash build_prof_avx.sh 1     # prof_cpu_avx_hqc1, per-function profile of the AVX2 code
+```
+`build_prof_avx.sh` needs gcc 13 or older, because gcc 14 and newer reject a pointer conversion in `prof_cpu.c`.
 
 ### Also included
 `kem/kat/` NIST KAT vectors · `experiments/int_mma_example/` a self-checking example of the INT1 tensor-core instruction the BMMA variants require.
@@ -43,9 +52,11 @@ The vendored source is the official HQC release v5.0.0 of 2025-08-22.
 
 ## 2. Requirements
 
-The CUDA toolkit · an NVIDIA GPU with **sm_80 or newer** (the INT1 `mma.m16n8k256.and.popc` instruction the BMMA variants use is Ampere and later) · gcc · GNU make · python3 for parsing benchmark output.
+The CUDA toolkit · one of the three GPUs of the paper, the RTX 4090 (sm_89), the RTX 3090 (sm_86) or the Jetson AGX Orin (sm_87) · gcc · GNU make · python3 for parsing benchmark output.
 Reference GPU: RTX 4090 (sm_89).
-Also run on RTX 3090 (sm_86) and Jetson AGX Orin (sm_87).
+Other GPUs differ in memory, supported instructions and supported CUDA versions, and the artifact may not run on them.
+The BMMA and BMMAw variants use the INT1 `mma.m16n8k256.and.popc` instruction, which exists from Ampere on.
+When a kernel cannot run, the KAT, the demo and the library of every variant stop with a CUDA error message.
 
 Versions used, as in Table 9 of the paper and in the environment reports written by `collect_gpu_report.sh`:
 
@@ -65,6 +76,12 @@ make SM=sm_86 kat        # RTX 3090
 make SM=sm_87 kat        # Jetson AGX Orin
 ```
 
+### CG stack under WSL2 and native Linux
+CG keeps the coefficient arrays of the multiplication on the per-thread stack.
+It requests a stack of 64 KB at HQC-1 and 192 KB at HQC-3 and HQC-5, and up to 384 KB in its benchmarks, and the driver reserves this for every thread that can be resident on the GPU.
+Under WSL2, where the RTX 4090 and RTX 3090 numbers of the paper were measured, these requests succeed.
+Under native Linux a 24 GB RTX 4090 can reserve only about 120 KB per thread, so there the CG KAT and demo run only at HQC-1, and the CG benchmarks stop with a CUDA error.
+
 ---
 
 ## 3. Quick start
@@ -72,6 +89,7 @@ make SM=sm_87 kat        # Jetson AGX Orin
 ```bash
 sh run_all_kat.sh                    # correctness: all 15 cells against the NIST vectors  (13 min 30 s on the RTX 4090, fresh build included)
 sh run_all_bench.sh                  # performance: all 15 cells, configuration x batch    (~20 min)
+sh run_all_e2e.sh                    # end-to-end: all 15 cells, transfers included (Table 11)
 sh collect_gpu_report.sh             # environment report (device query + the full bench)
 ```
 
@@ -147,6 +165,19 @@ Latency is the single-shot N = 1 latency in milliseconds for keygen / encaps / d
 In the HQC-1 rows and in the RTX 3090 and Jetson rows it is the latency of Table 12, which `make bench` prints on its `PEAK` line.
 In the HQC-3 and HQC-5 rows it is the kernel time of Table 11, measured inside the end-to-end run that `make e2e` performs.
 
+The artifact reproduces Tables 8, 11 and 12, the representative results of the paper:
+
+| Paper | Command | Output |
+|---|---|---|
+| Table 8 | `make run` in `kem/polymul/hqc-*/{CG,FG,FGmw,BMMA}` | peak throughput and N = 1 latency of each multiplier; for BMMA the N = 1 latency is the `kernel-only` entry at N = 1 of `[Table R]` |
+| Table 11, kernel-only throughput | `sh run_all_bench.sh`, or `make bench` in one cell | the `>>> ... PEAK throughput` line |
+| Table 11, end-to-end throughput and the N = 1 latency pairs | `sh run_all_e2e.sh`, or `make e2e` in one cell | `e2e_ms` and `ker_ms` of each batch size |
+| Table 12, rows of the five variants | as for Tables 8 and 11, with `SM=sm_86` on the RTX 3090 and `SM=sm_87` on the Jetson AGX Orin | as for Tables 8 and 11, except that the N = 1 latency is that of the `PEAK` line of `make bench` |
+
+The N = 1 latencies of Tables 11 and 12 are the same kernel-only latency measured by these two harnesses under different conditions and in different runs, and the clock and temperature of a GPU vary from run to run, so their values differ while the order of the variants is the same.
+The latencies of Table 8 are kernel-only, so host-side packing and transfers are outside the timed region.
+At HQC-1 the BMMA multiplication runs for a few microseconds, so its N = 1 latency varies with the platform and from run to run, and under WSL2 on our RTX 4090 it ranged from 10 to 17 µs.
+
 RTX 4090, all three levels:
 
 | Level | Variant | Mult. (k/s) | keygen | encaps | decaps | N=1 latency (ms) |
@@ -202,6 +233,7 @@ Throughput is the batch size divided by that batch's kernel time at saturation.
 A peak is the best (configuration, batch) point of a sweep.
 The kernel-only benchmark `make bench` of every cell measures all configurations round-robin within a round, to reduce clock-state bias between configurations, and reports the median.
 The end-to-end benchmark `make e2e` prints for each batch the median over nine repetitions of the wall-clock time including the transfers, `e2e_ms`, and of the kernel time measured in the same repetitions, `ker_ms`, and the end-to-end throughput is the batch size divided by `e2e_ms`.
+Within a repetition the kernel time comes from a second launch, and the two medians are taken separately, so at N = 1 `ker_ms` can exceed `e2e_ms` by measurement error.
 
 ---
 

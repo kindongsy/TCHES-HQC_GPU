@@ -139,7 +139,8 @@ extern "C" void hqc1_encaps_batch(uint8_t *c_kem, uint8_t *K, const uint8_t *ek,
     cudaMemcpy(d_salt, salt, (size_t)B * SALT_BYTES,          cudaMemcpyHostToDevice);
 
     hqc1_kem_encaps_kernel<<<grid, wpb * 32, smem>>>(d_ck, d_K, d_ek, d_m, d_salt, B);
-    cudaDeviceSynchronize();
+    { cudaError_t e_ = cudaGetLastError(); if (e_ == cudaSuccess) e_ = cudaDeviceSynchronize();
+      if (e_ != cudaSuccess) { fprintf(stderr, "hqc1_encaps_batch: CUDA error: %s (see README, Requirements)\n", cudaGetErrorString(e_)); exit(1); } }
 
     cudaMemcpy(c_kem, d_ck, (size_t)B * CIPHERTEXT_BYTES,    cudaMemcpyDeviceToHost);
     cudaMemcpy(K,     d_K,  (size_t)B * SHARED_SECRET_BYTES, cudaMemcpyDeviceToHost);

@@ -162,7 +162,8 @@ extern "C" void hqc3_decaps_batch(uint8_t *K, const uint8_t *c_kem, const uint8_
     cudaMemcpy(d_dk, dk,    (size_t)B * SECRET_KEY_BYTES, cudaMemcpyHostToDevice);
 
     hqc3_kem_decaps_kernel<<<grid, block, smem>>>(d_K, d_ck, d_dk, B);
-    cudaDeviceSynchronize();
+    { cudaError_t e_ = cudaGetLastError(); if (e_ == cudaSuccess) e_ = cudaDeviceSynchronize();
+      if (e_ != cudaSuccess) { fprintf(stderr, "hqc3_decaps_batch: CUDA error: %s (see README, Requirements)\n", cudaGetErrorString(e_)); exit(1); } }
 
     cudaMemcpy(K, d_K, (size_t)B * SHARED_SECRET_BYTES, cudaMemcpyDeviceToHost);
     cudaFree(d_ck);
